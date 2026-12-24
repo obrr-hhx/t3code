@@ -1,6 +1,11 @@
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
-import { emptyObservation, observe, type WorkerObservation } from "./observations.ts";
+import {
+  emptyObservation,
+  observe,
+  WORKER_COMPLETION_COALESCE_MS,
+  type WorkerObservation,
+} from "./observations.ts";
 import type { SuperAgentRecord } from "@t3tools/contracts";
 import { RunId, ThreadId } from "@t3tools/contracts";
 const worker: WorkerObservation = {
@@ -18,6 +23,8 @@ it("stays silent through twenty hourly unchanged checks and dispatches a changed
     expect(state.pending).toBeNull();
   }
   state = observe(state, [{ ...worker, status: "completed" }], [], 21 * 3600000);
+  expect(state.pending).toBeNull();
+  state = observe(state, [{ ...worker, status: "completed" }], [], 21 * 3600000 + 60000);
   expect(state.pending?.id).toContain("super-agent-observe:");
   const pending = state;
   expect(observe(state, [{ ...worker, status: "completed" }], [], 22 * 3600000)).toBe(pending);
@@ -63,10 +70,15 @@ it("gives a later repeat transition a new command identity while retaining a pen
   ];
   const offline = [{ ...idle[0]!, status: "unreachable" }];
   const initial = observe(emptyObservation(), idle, [], 0);
-  const first = observe(initial, offline, [], 1);
-  expect(observe(first, offline, [], 2)).toBe(first);
-  const recovered = observe({ ...first, pending: null }, idle, [], 3);
-  const second = observe({ ...recovered, pending: null }, offline, [], 4);
+  const changed = observe(initial, offline, [], 1);
+  const first = observe(changed, offline, [], 60001);
+  expect(observe(first, offline, [], 60002)).toBe(first);
+  const recovering = observe({ ...first, pending: null }, idle, [], 360001);
+  const recovered = observe(recovering, idle, [], 420001);
+  const changing = observe({ ...recovered, pending: null }, offline, [], 720001);
+  const second = observe(changing, offline, [], 780001);
+  expect(first.pending).not.toBeNull();
+  expect(second.pending).not.toBeNull();
   expect(second.pending?.id).not.toBe(first.pending?.id);
 });
 
@@ -112,6 +124,140 @@ const externalGoal = (
   options: [],
   answer: null,
   updatedAt: "2026-01-01T00:00:00Z",
+});
+it("dispatches consecutive top-level completions within seconds without 5-minute freeze while keeping cooldown for noise", () => {
+  const minute = 60000;
+  const a = { ...worker, id: "remote/worker-a" };
+  const b = { ...worker, id: "remote/worker-b" };
+  const goals = [
+    {
+      ...externalGoal("goal-a", "active"),
+      workerThreadId: ThreadId.make("worker-a"),
+      workerEnvironmentId: "remote" as SuperAgentRecord["workerEnvironmentId"],
+    },
+    {
+      ...externalGoal("goal-b", "active"),
+      workerThreadId: ThreadId.make("worker-b"),
+      workerEnvironmentId: "remote" as SuperAgentRecord["workerEnvironmentId"],
+    },
+    externalGoal("external"),
+  ];
+  let state = observe({ ...emptyObservation(), nextCheckAt: 60 * minute }, [a, b], goals, 0);
+  const finishedA = { ...a, status: "completed", updatedAt: 10_000 };
+  state = observe(state, [finishedA, b], goals, 10_000);
+  expect(state.pending).toBeNull();
+  state = observe(state, [finishedA, b], goals, 10_000 + WORKER_COMPLETION_COALESCE_MS);
+  expect(state.pending).not.toBeNull();
+  expect(state.inFlight?.goalIds).toEqual(["goal-a"]);
+  expect(state.pending?.text).not.toContain('"id":"external"');
+  // Dedup: repeating the same completed worker never re-dispatches.
+  const ackedA = { ...state, pending: null };
+  expect(observe(ackedA, [finishedA, b], goals, 15_000)).toBe(ackedA);
+  // Worker B completes while goal-a is STILL inFlight (unverified) and within 5 minutes of goal-a's dispatch.
+  const finishedB = { ...b, status: "completed", updatedAt: 20_000 };
+  state = observe(ackedA, [finishedA, finishedB], goals, 20_000);
+  expect(state.pending).toBeNull();
+  state = JSON.parse(JSON.stringify(state));
+  const nextB = observe(
+    state,
+    [finishedA, finishedB],
+    goals,
+    20_000 + WORKER_COMPLETION_COALESCE_MS,
+  );
+  expect(nextB.pending?.text).toContain("remote/worker-b");
+  expect(nextB.pending?.text).toContain('"id":"goal-b"');
+  expect(nextB.pending?.text).not.toContain('"id":"external"');
+  // Unverified coverage for goal-a is preserved across worker-b's interrupt.
+  expect(nextB.inFlight).toEqual(ackedA.inFlight);
+  // Already-verified worker completions are dropped without dispatching.
+  const alreadyChecked = observe(
+    { ...state, pending: null },
+    [finishedA, finishedB],
+    [
+      goals[0]!,
+      {
+        ...goals[1]!,
+        verification: {
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(25_000)),
+          outcome: "unchanged",
+          summary: "Checked",
+          evidenceQuote: "Real completed worker evidence",
+          evidenceItemId: "result",
+          runId: RunId.make("review"),
+          fingerprint: "result",
+          nextCheckAt: "2026-01-01T01:00:00Z",
+        },
+      },
+      goals[2]!,
+    ],
+    20_000 + WORKER_COMPLETION_COALESCE_MS,
+  );
+  expect(alreadyChecked.pending).toBeNull();
+});
+it("retains the 5-minute cooldown across restart for non-completion connection noise", () => {
+  const minute = 60000;
+  const conn = {
+    id: "remote/connection",
+    status: "reachable",
+    run: null,
+    pending: null,
+    items: 0,
+    updatedAt: 0,
+  };
+  let state = observe(emptyObservation(), [conn], [], 0);
+  state = observe(state, [{ ...conn, status: "unreachable" }], [], minute);
+  expect(state.pending).toBeNull();
+  state = observe(state, [{ ...conn, status: "unreachable" }], [], 2 * minute);
+  expect(state.pending).not.toBeNull();
+  state = observe({ ...state, pending: null }, [conn], [], 3 * minute);
+  expect(state.pending).toBeNull();
+  state = JSON.parse(JSON.stringify(state));
+  expect(observe(state, [conn], [], 6 * minute).pending).toBeNull();
+  expect(observe(state, [conn], [], 7 * minute).pending).not.toBeNull();
+});
+it("preserves unscanned workers during partial fast scans without masking link recovery", () => {
+  const recent = { ...worker, id: "remote/recent" };
+  const older = { ...worker, id: "remote/older", status: "completed" };
+  let state = observe(emptyObservation(), [recent, older], [], 0);
+  const completedRecent = { ...recent, status: "completed", updatedAt: 5_000 };
+  state = observe(state, [completedRecent], [], 5_000, { partialPrefixes: ["remote/"] });
+  expect(state.workerSignals?.["remote/older"]).toBeDefined();
+  expect(state.queuedWorkerIds).toEqual(["remote/recent"]);
+  state = observe(state, [completedRecent], [], 5_000 + WORKER_COMPLETION_COALESCE_MS, {
+    partialPrefixes: ["remote/"],
+  });
+  expect(state.pending?.text).toContain("remote/recent");
+  expect(state.pending?.text).not.toContain("remote/older");
+  // Skipped unreachable peer stays preserved without false recovery.
+  const offline = [{ ...worker, id: "remote/connection", status: "unreachable" }];
+  let down = observe({ ...state, pending: null }, offline, [], 10_000);
+  down = observe(down, [], [], 15_000, { skippedPrefixes: ["remote/"] });
+  expect(down.workerSignals?.["remote/connection"]).toContain("unreachable");
+});
+it("ignores ordinary run starts but immediately inspects a new question without dropping unverified coverage", () => {
+  const goals = [{ ...externalGoal("linked", "active"), workerThreadId: ThreadId.make(worker.id) }];
+  let state = observe({ ...emptyObservation(), nextCheckAt: 600000 }, [worker], goals, 0);
+  state = observe(state, [{ ...worker, run: "run-two" }], goals, 60000);
+  expect(state.pending).toBeNull();
+  const due = observe({ ...state, nextCheckAt: 60001 }, [worker], goals, 60001);
+  const question = observe(
+    { ...due, pending: null },
+    [{ ...worker, pending: "question" }],
+    goals,
+    60002,
+  );
+  expect(question.pending?.text).toContain("question");
+  expect(question.inFlight).toEqual(due.inFlight);
+});
+it("does not rediscover the entire remote inventory after a transient connection outage", () => {
+  const workers = Array.from({ length: 30 }, (_, i) => ({ ...worker, id: `remote/worker-${i}` }));
+  let state = observe(emptyObservation(), workers, [], 0);
+  const offline = [{ ...worker, id: "remote/connection", status: "unreachable" }];
+  state = observe(state, offline, [], 60000);
+  state = observe(state, offline, [], 120000);
+  expect(state.pending?.text).toContain("remote/connection");
+  state = observe({ ...state, pending: null }, workers, [], 180000);
+  expect(state.queuedWorkerIds).toEqual(["remote/connection"]);
 });
 it("wakes at the chosen deadline for external blocked and pending goals without any worker transition", () => {
   const goals = [externalGoal("external"), externalGoal("pending", "pending")];

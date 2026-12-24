@@ -428,6 +428,10 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   itemCount: NonNegativeInt,
+  /** Absent from linked environments that predate it. */
+  pendingRequestCount: Schema.optional(NonNegativeInt),
+  /** Absent from linked environments that predate it. */
+  pendingRequestId: Schema.optional(Schema.NullOr(RuntimeRequestId)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

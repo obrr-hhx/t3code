@@ -41,6 +41,18 @@ const StoredState = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   observation: Schema.Struct({
+    workerSignals: Schema.NullOr(Schema.Record(Schema.String, Schema.String)).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    ),
+    queuedWorkerIds: Schema.Array(Schema.String).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed([])),
+    ),
+    eventReadyAt: Schema.NullOr(Schema.Number).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    ),
+    lastDispatchAt: Schema.NullOr(Schema.Number).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    ),
     inFlight: Schema.NullOr(
       Schema.Struct({
         id: Schema.String,

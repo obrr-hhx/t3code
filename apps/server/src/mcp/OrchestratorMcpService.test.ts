@@ -24,6 +24,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
@@ -5709,6 +5710,18 @@ describe("OrchestratorMcpService thread list", () => {
         { taskId: "sleep-600", kind: "command" as const, awaited: true as const },
       ],
     },
+    {
+      ...shell("thread:d-pending-card", "project:d", false),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("secret:login"),
+        kind: "user_input" as const,
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00Z"),
+        blocking: true,
+        userOnly: true,
+      },
+    },
   ];
   const shellRequests: Array<ReadonlyArray<ThreadId>> = [];
   const service = layerOrchestratorService.pipe(
@@ -5864,6 +5877,31 @@ describe("OrchestratorMcpService thread list", () => {
         [["thread:a-snoozed"], 3, 1],
       );
       assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-snoozed")]]);
+    }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("exposes pendingRequestCount and pendingRequestId on listed threads", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const listed = yield* mcp.listThreads(client, {
+        projectId: ProjectId.make("project:d"),
+      });
+      assert.deepStrictEqual(
+        listed.threads.map((thread) => ({
+          threadId: thread.threadId,
+          status: thread.status,
+          pendingRequestCount: thread.pendingRequestCount,
+          pendingRequestId: thread.pendingRequestId,
+        })),
+        [
+          {
+            threadId: ThreadId.make("thread:d-pending-card"),
+            status: "running",
+            pendingRequestCount: 1,
+            pendingRequestId: RuntimeRequestId.make("secret:login"),
+          },
+        ],
+      );
     }).pipe(Effect.provide(service)),
   );
 
