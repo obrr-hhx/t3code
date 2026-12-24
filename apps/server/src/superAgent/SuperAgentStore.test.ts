@@ -209,9 +209,14 @@ it.layer(NodeServices.layer)("Super Agent persistence", (it) => {
         const old = yield* first.stored;
         assert.strictEqual(old.observation.paused, false);
         assert.deepStrictEqual(old.observation.reviewQueue, []);
+        assert.strictEqual(old.observation.workerSignals, null);
         yield* first.recordObservation({
           ...old.observation,
           reviewQueue: ["goal-11", "goal-12"],
+          workerSignals: { worker: "previous-signal" },
+          queuedWorkerIds: ["worker"],
+          eventReadyAt: 300000,
+          lastDispatchAt: 0,
           nextCheckAt: 1800000,
           pending: { id: "stable-request", text: "Goal batch" },
         });
@@ -221,6 +226,12 @@ it.layer(NodeServices.layer)("Super Agent persistence", (it) => {
           "goal-12",
         ]);
         assert.strictEqual((yield* second.stored).observation.pending?.id, "stable-request");
+        assert.deepStrictEqual((yield* second.stored).observation.queuedWorkerIds, ["worker"]);
+        assert.strictEqual((yield* second.stored).observation.eventReadyAt, 300000);
+        assert.strictEqual(
+          (yield* second.stored).observation.workerSignals?.worker,
+          "previous-signal",
+        );
       }),
   );
 });

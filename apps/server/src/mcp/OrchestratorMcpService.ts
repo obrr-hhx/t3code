@@ -1044,6 +1044,8 @@ function listItemFromShell(
     relationshipToParent: shell.lineage.relationshipToParent,
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     itemCount: shell.visibleItemCount,
+    pendingRequestCount: shell.pendingRuntimeRequest !== null ? 1 : 0,
+    pendingRequestId: shell.pendingRuntimeRequest?.id ?? null,
     createdAt: DateTime.formatIso(shell.createdAt),
     updatedAt: DateTime.formatIso(shell.updatedAt),
   };
@@ -1100,9 +1102,10 @@ function threadDetail(
       : { delegatedFrom: projection.thread.delegatedFrom }),
     runCount,
     itemCount,
-    pendingRequestCount: projection.runtimeRequests.filter(
-      (request) => request.status === "pending",
-    ).length,
+    pendingRequestCount: Math.max(
+      projection.runtimeRequests.filter((request) => request.status === "pending").length,
+      shell.pendingRuntimeRequest !== null ? 1 : 0,
+    ),
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
